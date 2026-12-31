@@ -38,12 +38,24 @@ pub fn frye_jacobs(pd: f64, lgd: f64, rho: f64, conditional_pd: f64) -> Result<f
 
 pub fn workout(ead: f64, annual_rate: f64, flows: &[(f64, f64)]) -> Result<f64> {
     check(ead.is_finite() && ead > 0. && annual_rate.is_finite() && annual_rate > -1.)?;
-    let mut pv = 0.;
+    let mut pv = 0_f64;
+    let mut correction = 0.;
+    let discount = annual_rate.ln_1p();
     for &(years, net) in flows {
         check(years.is_finite() && years >= 0. && net.is_finite())?;
-        pv += net * (-years * annual_rate.ln_1p()).exp();
+        if net == 0. {
+            continue;
+        }
+        let amount = net * (-years * discount).exp();
+        let next = pv + amount;
+        correction += if pv.abs() >= amount.abs() {
+            (pv - next) + amount
+        } else {
+            (amount - next) + pv
+        };
+        pv = next;
     }
-    let v = 1. - pv / ead;
+    let v = 1. - (pv + correction) / ead;
     check(v.is_finite())?;
     Ok(v)
 }
@@ -204,4 +216,109 @@ pub fn portfolio(cols: [&[f64]; 6]) -> Result<f64> {
     let v = sum.iter().sum::<f64>();
     check(v.is_finite())?;
     Ok(v)
+}
+
+#[derive(Debug)]
+pub struct Calibration {
+    pub ttc_pd: f64,
+    pub correlation: f64,
+    pub probit: Fit,
+}
+
+/// Binomial probit on [factor, observed PD, exposure count]. The supplied
+/// factor must be standardized externally, with positive values favorable.
+pub fn calibrate(series: &[[f64; 3]]) -> Result<Calibration> {
+    check(
+        series.len() >= 2
+            && series
+                .iter()
+                .all(|&[z, y, w]| z.is_finite() && unit(y) && w > 0. && w.is_finite())
+            && series.iter().any(|row| row[0] != series[0][0]),
+    )?;
+    // Two columns (constant and factor) permit a simple separation test.
+    let bounds = |event: bool| {
+        series
+            .iter()
+            .filter(|row| if event { row[1] > 0. } else { row[1] < 1. })
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), row| {
+                (lo.min(row[0]), hi.max(row[0]))
+            })
+    };
+    let (a, b) = bounds(true);
+    let (c, d) = bounds(false);
+    if a >= d || c >= b {
+        return Err("separated probit sample");
+    }
+    let probit = minimize(2, 0., |b, g| {
+        let mut f = 0.;
+        for &[z, y, w] in series {
+            let t = b[0] + z * b[1];
+            for (sign, mass) in [(1., y), (-1., 1. - y)] {
+                if mass == 0. {
+                    continue;
+                }
+                let p = phi(sign * t);
+                if p == 0. {
+                    return f64::INFINITY;
+                }
+                f -= w * mass * p.ln();
+                let e = -w * mass * sign * density(t) / p;
+                g[0] += e;
+                g[1] += z * e;
+            }
+        }
+        f
+    })?;
+    let slope = probit.coefficients[1];
+    if slope > 1e-8 {
+        return Err("positive slope incompatible with favorable factor");
+    }
+    let scale = slope.hypot(1.);
+    let correlation = (slope / scale).powi(2);
+    let ttc_pd = phi(probit.coefficients[0] / scale);
+    check(open(ttc_pd) && correlation < 1.)?;
+    Ok(Calibration {
+        ttc_pd,
+        correlation,
+        probit,
+    })
+}
+
+#[derive(Debug)]
+pub struct CcfReport {
+    pub fit: Fit,
+    pub fully_drawn: usize,
+    pub below_zero: usize,
+    pub above_one: usize,
+    pub availability: f64,
+}
+
+/// Explicit alternative to strict fit_ccf. Exclude fully drawn lines and
+/// winsorize LEQ to [0,1], retaining the out-of-range counts for audit.
+pub fn capped_ccf(lines: &[[f64; 3]], x: &[f64], ridge: f64) -> Result<CcfReport> {
+    let (mut fully_drawn, mut below_zero, mut above_one) = (0, 0, 0);
+    let mut y = Vec::with_capacity(lines.len());
+    let mut w = Vec::with_capacity(lines.len());
+    for &[d, l, b] in lines {
+        check(d >= 0. && l.is_finite() && l >= d && b >= 0. && b.is_finite())?;
+        w.push(l - d);
+        if l == d {
+            fully_drawn += 1;
+            y.push(0.);
+            continue;
+        }
+        let value = leq(d, l, b)?;
+        below_zero += usize::from(value < 0.);
+        above_one += usize::from(value > 1.);
+        y.push(value.clamp(0., 1.));
+    }
+    let availability = w.iter().sum::<f64>();
+    check(availability.is_finite())?;
+    Ok(CcfReport {
+        fit: logit(x, &y, &w, ridge)?,
+        fully_drawn,
+        below_zero,
+        above_one,
+        availability,
+    })
 }

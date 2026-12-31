@@ -105,3 +105,25 @@ pub fn vintage(cells: &[Cell], ridge: f64) -> Result<Vintage> {
         gradient_max: fit.gradient_max,
     })
 }
+
+impl Vintage {
+    /// Score only observed levels. Supply an explicit calendar effect for
+    /// stress projections outside the observed period range.
+    pub fn predict(&self, age: i32, cohort: i32, calendar: Option<f64>) -> Result<f64> {
+        let effect = |levels: &[(i32, f64)], key| {
+            levels
+                .binary_search_by_key(&key, |v| v.0)
+                .map(|i| levels[i].1)
+                .map_err(|_| "unknown APC level")
+        };
+        let period = age.checked_add(cohort).ok_or("period overflow")?;
+        let macro_effect = match calendar {
+            Some(v) => v,
+            None => effect(&self.period, period)?,
+        };
+        check(macro_effect.is_finite())?;
+        Ok(sigmoid(
+            self.intercept + effect(&self.age, age)? + effect(&self.cohort, cohort)? + macro_effect,
+        ))
+    }
+}

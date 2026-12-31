@@ -42,12 +42,7 @@ pub fn parcel(
         check(n > 0)?;
         let count = ((b as f64 / n as f64 * m).min(1.) * r.len() as f64).round() as usize;
         for i in 0..count {
-            seed = seed.wrapping_add(0x9e3779b97f4a7c15);
-            let mut z = seed;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-            z ^= z >> 31;
-            let j = i + ((z as u128 * (r.len() - i) as u128) >> 64) as usize;
+            let j = i + sample_index(&mut seed, r.len() - i);
             r.swap(i, j);
             out[r[i]] = true;
         }
@@ -280,4 +275,14 @@ pub fn refit(
         weights,
         model,
     })
+}
+
+// SplitMix64 with multiply-high range reduction.
+pub(crate) fn sample_index(state: &mut u64, n: usize) -> usize {
+    *state = state.wrapping_add(0x9e3779b97f4a7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^= z >> 31;
+    ((z as u128 * n as u128) >> 64) as usize
 }

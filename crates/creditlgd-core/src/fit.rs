@@ -96,7 +96,7 @@ pub(crate) fn minimize(
     Err("optimizer did not converge")
 }
 
-pub fn logit(x: &[f64], y: &[f64], weights: &[f64], ridge: f64) -> Result<Fit> {
+pub(crate) fn validate_logit(x: &[f64], y: &[f64], weights: &[f64]) -> Result<()> {
     check(
         !y.is_empty()
             && !x.is_empty()
@@ -107,17 +107,5 @@ pub fn logit(x: &[f64], y: &[f64], weights: &[f64], ridge: f64) -> Result<Fit> {
             && weights.iter().all(|v| v.is_finite() && *v >= 0.)
             && weights.iter().any(|v| *v > 0.),
     )?;
-    let p = x.len() / y.len();
-    minimize(p, ridge, |b, g| {
-        let mut loss = 0.;
-        for ((row, &t), &w) in x.chunks_exact(p).zip(y).zip(weights) {
-            let z = dot(row, b);
-            loss += w * (softplus(z) - t * z);
-            let e = w * (sigmoid(z) - t);
-            for j in 0..p {
-                g[j] += e * row[j]
-            }
-        }
-        loss
-    })
+    Ok(())
 }
