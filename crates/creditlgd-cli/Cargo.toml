@@ -1,0 +1,17 @@
+[package]
+name = "creditlgd-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+default-run = "creditlgd"
+
+[dependencies]
+creditlgd-core = {path="../creditlgd-core"}
+
+[[bin]]
+name = "creditlgd"
+path = "src/main.rs"
+
+[[bin]]
+name = "kernel"
+path = "../../benchmarks/kernel.rs"
